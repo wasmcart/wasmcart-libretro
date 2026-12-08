@@ -170,7 +170,7 @@ if [ ! -f "$BUILD/wasmcart_libretro_wgpu/wgpu_bridge.cjs" ]; then
   echo "FAIL webgpu: $BUILD has no wasmcart_libretro_wgpu/ (configure with -DWASMCART_WGPU_JS_DIR and -DNATIVE_DAWN_DIR, README \"WebGPU carts\")"
   fail=$((fail + 1))
 else
-for c in dualgpu wgpucart wgpuedges wgpulost; do cp "$WFX/$c.wasc" "$WORK/$c.wasc"; done
+for c in dualgpu wgpucart wgpuedges wgpulost wgpubc7; do cp "$WFX/$c.wasc" "$WORK/$c.wasc"; done
 export WASMCART_WGPU_VALIDATION=1
 for path in shared readback; do
 if [ $path = readback ]; then export WASMCART_NO_WGPU_SHARE=1; else unset WASMCART_NO_WGPU_SHARE; fi
@@ -204,6 +204,10 @@ else
 fi
 # (at compatibility mode: it asks for a device above the host's and destroys it, and a core host device would be that device)
 WASMCART_WGPU_FEATURE_LEVEL=compatibility run "webgpu: a cart that resizes its surface"    "$WORK/wgpuedges.wasc" --frames 20 --expect-size 160x120 --expect-pixel 150,110,0000ff
+# the host device carries texture-compression-bc where the adapter has it
+# (wasmcart 0.45.0): the cart's BC7 block (255,129,65) is sampled; with an
+# older host.js the frame is black
+run "webgpu: a BC7 texture on the host device"   "$WORK/wgpubc7.wasc" --frames 10 --expect-pixel 16,16,ff8141
 run "webgpu: a lost device is said on screen"    "$WORK/wgpulost.wasc" --frames 40 --expect-message "The GPU device was lost"
 # (the log goes to the frontend's save directory; lr_frontend has none, so the working directory)
 ( cd "$WORK" && WASMCART_PERF_LOG=1 timeout -s KILL 180 "$FE" "$CORE" "$WORK/wgpucart.wasc" --frames 6000 > "$WORK/out.txt" 2>&1 )
