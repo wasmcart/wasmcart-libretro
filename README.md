@@ -114,7 +114,7 @@ Dawn and the WebGPU host code are not inside the core: they are in a directory,
 directory goes beside the real file. `WASMCART_WGPU_DIR=<dir>` in the environment
 points the core somewhere else. The directory holds `dawn.node` and
 `libwebgpu_dawn.so` from [native-dawn](https://github.com/monteslu/native-dawn)
-0.1.6, wasmcart-native's `wgpu_bridge.cjs`, and wasmcart's `src/wgpu` JavaScript.
+0.1.7, wasmcart-native's `wgpu_bridge.cjs`, and wasmcart's `src/wgpu` JavaScript.
 
 Which GPU API a cart gets:
 
@@ -172,7 +172,7 @@ wasmcart's `src/wgpu`; `deps/wasmcart-native/scripts/fetch-wgpu-deps.sh` fetches
 (native-dawn by pinned sha256):
 
 ```bash
-NATIVE_DAWN_VERSION=0.1.6 WASMCART_VERSION=0.45.0 \
+NATIVE_DAWN_VERSION=0.1.7 WASMCART_VERSION=0.46.1 \
   sh deps/wasmcart-native/scripts/fetch-wgpu-deps.sh linux-x64 deps/wgpu
 cmake -B build -DWASMCART_WGPU_JS_DIR=$PWD/deps/wgpu/wasmcart/src/wgpu \
                -DNATIVE_DAWN_DIR=$PWD/deps/wgpu/native-dawn
@@ -211,6 +211,7 @@ from there like any cart; its save is the core's `.srm`.
 ## Core Options
 
 - **Internal Resolution**: 270p, 360p, 640x480, 800x480, 540p, 1024x768, 720p, 1280x800, 1080p, 1440p, 4K — passed to the cart as its preferred resolution (`wc_host_info_t`); a cart that follows it (cartwheel games do) renders the largest frame of its own aspect that fits, and RetroArch shows it at that aspect; a cart that fits the aspect too (cartwheel's `fit` modes) renders the whole frame, no bars. The default is 1080p: a frontend package for a handheld should set it to the panel (Batocera and Knulli: `wasmcart.retroarchcore.wasmcart_resolution=640x480` in batocera.conf), since the core cannot see the screen. Applies when content loads or restarts (Quick Menu → Restart Content)
+- **Graphics Quality**: Game default (the default) / Very Low / Low / Medium / High / Ultra: passed to the cart as the graphics quality preset it is asked to start at (`wc_host_info_t.preferred_quality`, 0 for Game default, 1 Very Low to 5 Ultra), and only to a cart that declares the field (`WC_FLAG_HOST_QUALITY`); others are unaffected. It is a hint: a cart that supports it starts at that preset, a quality the player picked in the cart's own settings wins, and those settings can still change it. A frontend package for a handheld or a weak GPU can lower it (Batocera and Knulli: `wasmcart.retroarchcore.wasmcart_quality=low` in batocera.conf; the values are `default`, `very_low`, `low`, `medium`, `high` and `ultra`). Applies when content loads or restarts (Quick Menu → Restart Content)
 - **Runtime Code Generation**: Enabled (default) / Disabled, applied when content loads (`WASMCART_JIT=0` in the environment also turns it off). A cart that asks for it while it is off runs without it, and the core shows an on-screen notice on its first request saying so.
 - **GPU API**: Auto (WebGPU when available, the default) / GL — which API a cart that imports both GL and WebGPU runs on (see "WebGPU carts"). With GL, a WebGPU-only cart does not start, and the core says so on screen. Applies when content loads or restarts.
 - **Performance Log**: Disabled (default) / Enabled (`WASMCART_PERF_LOG=1` too) — once a second (and once more when the content closes, for the last part second), the frame rate and where each frame's time went, written to RetroArch's log and to `wasmcart-perf.log` in the save directory, with the time spent in the frontend's callbacks (`video_cb`, `audio_batch` with the samples pushed per frame against the cart's rate / 60, `input_poll`), where RetroArch can block. A `phases` line splits retro_run, in ms a frame: `input` (polling RetroArch and building the pads), `glstate` (the cart's GL state put back), `wc_render` (the cart's frame: its code, its imports and the WebGPU glue) with `gl_imports` its GL share, `host_frame` (the host's work around wc_render), `present` (the WebGPU frame into GL, the blit, video_cb), `audio`, and `wgpu_direct_calls` (WebGPU calls a frame that went straight to Dawn). A WebGPU cart gets one more line, `webgpu shared` (the cart's `wc_render`, the GPU copy into the shared texture, GL drawing it) or `webgpu readback` (the cart's `wc_render`, queueing the frame's copy, the time waiting for the frame shown, the GL upload, and the latency from queue to mapped: the GPU's frame and the copy). The cart's compiled code is kept between runs in `wasmcart/code` in the save directory (the next start runs the code V8 optimized last time from its first frame).

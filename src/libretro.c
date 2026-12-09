@@ -329,6 +329,7 @@ void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
 
 static uint32_t pref_width = 1920;
 static uint32_t pref_height = 1080;
+static uint32_t pref_quality = 0;   // wc_host_info_t.preferred_quality: 0 game default, 1-5 Very Low to Ultra
 static bool jit_disabled = false;
 static bool wgpu_disabled = false;
 static bool perf_log_on = false;
@@ -358,6 +359,26 @@ static const struct retro_core_option_v2_definition option_defs[] = {
             { NULL, NULL },
         },
         "1920x1080"
+    },
+    {
+        "wasmcart_quality",
+        "Graphics Quality",
+        NULL,
+        "The graphics quality preset the cart is asked to start at (wc_host_info_t's preferred_quality). "
+        "Game default: the cart picks. A cart that supports it starts at this preset; a quality picked in the "
+        "cart's own settings wins, and the cart's settings can still change it. Carts that do not support it "
+        "ignore it. Lower is faster on a slow GPU. Applies when content is loaded or restarted (Restart Content).",
+        NULL, "video",
+        {
+            { "default",  "Game default" },
+            { "very_low", "Very Low" },
+            { "low",      "Low" },
+            { "medium",   "Medium" },
+            { "high",     "High" },
+            { "ultra",    "Ultra" },
+            { NULL, NULL },
+        },
+        "default"
     },
     {
         "wasmcart_jit",
@@ -422,6 +443,12 @@ static void check_options(void) {
             pref_height = h;
         }
     }
+    static const char* const quality_values[] = { "default", "very_low", "low", "medium", "high", "ultra" };
+    struct retro_variable q = { "wasmcart_quality", NULL };
+    pref_quality = WC_QUALITY_NONE;
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &q) && q.value)
+        for (uint32_t i = 0; i <= WC_QUALITY_ULTRA; i++)
+            if (strcmp(q.value, quality_values[i]) == 0) pref_quality = i;
     struct retro_variable jit = { "wasmcart_jit", NULL };
     jit_disabled = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &jit) && jit.value &&
                    strcmp(jit.value, "disabled") == 0;
@@ -557,7 +584,7 @@ void retro_set_environment(retro_environment_t cb) {
 void retro_get_system_info(struct retro_system_info* info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "wasmcart";
-    info->library_version = "0.16.0";
+    info->library_version = "0.17.0";
     info->valid_extensions = "wasc|wasm";
     info->need_fullpath = true;   // we read the file ourselves (ZIP)
     info->block_extract = true;   // don't extract, we handle ZIP
@@ -834,6 +861,7 @@ static bool load_cart(void) {
     check_options();
     opts.preferred_width = pref_width;
     opts.preferred_height = pref_height;
+    opts.preferred_quality = pref_quality;   // written only for a cart with WC_FLAG_HOST_QUALITY
     opts.jit_disabled = jit_disabled;
     opts.wgpu_disabled = wgpu_disabled;
     jit_notice_shown = false;
@@ -1586,7 +1614,7 @@ void retro_reset(void) {
         host = NULL;
         return;
     }
-    wc_log("wasmcart: reset: cart loaded again (%ux%u requested)\n", pref_width, pref_height);
+    wc_log("wasmcart: reset: cart loaded again (%ux%u requested, quality %u)\n", pref_width, pref_height, pref_quality);
     in_reset = true;
     if (gl_context_ready) finish_cart_init();
     else first_frame = true;  // 2D cart in software: the first frame finishes it

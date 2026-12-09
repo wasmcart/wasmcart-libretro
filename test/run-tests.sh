@@ -39,6 +39,11 @@
 #    the save the first instance wrote (green after a fresh start: its second
 #    run; blue after an .srm of one run: its third). The 2D save cart
 #    restarts the same way.
+#    Graphics Quality (test/qualitycart.c): the cart clears to the
+#    preferred_quality its wc_init read. The option reaches the cart at load
+#    and on Restart Content, not before; the control is a cart without
+#    WC_FLAG_HOST_QUALITY (24-byte host info, a sentinel after it), which
+#    must keep its sentinel with Ultra set.
 # 9. A cart thread that dies (wasmcart-native's threaddie fixture: its thread
 #    traps at once) stops the cart with the reason on screen. Its worker needs
 #    real time to start and trap, which a 16x16 cart's frames do not take: up
@@ -153,6 +158,20 @@ printf '\001\000\000\000' > "$WORK/save.srm"
 run "reset: a 2D cart restarts with its save" "$WORK/save.wasc" --frames 20 --sram-in "$WORK/save.srm" \
     --reset-at 10 --sram-out "$WORK/save.srm" --expect-pixel 10,10,2222ff
 check_srm "reset: the 2D cart saves on top of it" 03
+Q="$(dirname "$0")/qualitycart.c"
+"$clang" --target=wasm32 -O2 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -o "$WORK/quality.wasm" "$Q"
+"$clang" --target=wasm32 -O2 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -DLEGACY -o "$WORK/quality_legacy.wasm" "$Q"
+run "quality: Game default, the cart reads 0" "$WORK/quality.wasm" --frames 10 --expect-pixel 5,5,222222
+run "quality: Low, the cart reads 2"          "$WORK/quality.wasm" --frames 10 --option wasmcart_quality=low \
+    --expect-pixel 5,5,ffaa22
+run "quality: a change waits for a restart"   "$WORK/quality.wasm" --frames 20 --option wasmcart_quality=low \
+    --set-option 10:wasmcart_quality=ultra --expect-pixel 5,5,ffaa22
+run "quality: a change applies on restart"    "$WORK/quality.wasm" --frames 20 --option wasmcart_quality=low \
+    --set-option 10:wasmcart_quality=ultra --reset-at 10 --expect-pixel 5,5,ffffff
+run "quality: back to Game default on restart" "$WORK/quality.wasm" --frames 20 --option wasmcart_quality=high \
+    --set-option 10:wasmcart_quality=default --reset-at 10 --expect-pixel 5,5,222222
+run "quality: a cart without WC_FLAG_HOST_QUALITY keeps offset 24" "$WORK/quality_legacy.wasm" --frames 20 \
+    --option wasmcart_quality=ultra --reset-at 10 --expect-pixel 5,5,22ff22
 fi
 # 10. Four pads (test/pads_test.sh, also run on its own in CI)
 if sh "$(dirname "$0")/pads_test.sh" "$BUILD" > "$WORK/pads.txt" 2>&1; then
