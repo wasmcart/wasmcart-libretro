@@ -142,7 +142,7 @@ jobs:
         run: |
           mkdir -p deps/libnode
           curl -sL https://github.com/wasmcart/build-libnode/releases/download/${{ env.LIBNODE_VERSION }}/libnode-windows-x86_64.zip -o libnode.zip
-          unzip -q libnode.zip -d deps/libnode
+          7z x -y -odeps/libnode libnode.zip > /dev/null
       - name: Build
         shell: cmd
         run: |
