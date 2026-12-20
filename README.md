@@ -229,7 +229,7 @@ WebGPU part runs wasmcart-native's fixtures on Dawn (dual cart on WebGPU and,
 with GPU API GL, on GL; a WebGPU-only cart, restarted and refused; a surface
 resize; a lost device; the performance log's WebGPU line), checking pixels.
 
-`test/lr_frontend` is a headless libretro frontend (Mesa surfaceless EGL). The script restores a save state mid-run, carries a JIT cart's state across a restore and across sessions, checks the JIT-off notice, and carries a save (SAVE_RAM) across sessions in RetroArch's order (the .srm copied in after retro_load_game, before context_reset and the first retro_run), and restarts a cart (Restart Content: a changed Internal Resolution applies, the save carries over).
+`test/lr_frontend` is a headless libretro frontend (Mesa surfaceless EGL). The script restores a save state mid-run, carries a JIT cart's state across a restore and across sessions, checks the JIT-off notice, and carries a save (SAVE_RAM) across sessions in RetroArch's order (the .srm copied in after retro_load_game, before context_reset and the first retro_run), and restarts a cart (Restart Content: a changed Internal Resolution applies, the save carries over). A cart that changes its resolution while it runs (a game's display resolution setting) is followed: wasmcart-native's glresize cart grows, changes aspect and shrinks, and each frame is presented whole at its own size, through the redirect and drawn straight into the frontend's framebuffer, and past the declared maximum (a video reinit); its control, `WASMCART_KEEP_FIRST_SIZE=1`, must fail. A 2D cart (swresize) is followed the same way.
 
 ## Build Targets
 

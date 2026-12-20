@@ -648,6 +648,38 @@ static void announce_cart_size(uint32_t w, uint32_t h) {
     wc_log("wasmcart: SET_SYSTEM_AV_INFO %ux%u (exceeded declared max)\n", w, h);
 }
 
+// Follow a cart that changed its resolution while it runs (a game's display
+// resolution setting): a GL cart's redirect (its "framebuffer 0") and a 2D
+// cart's upload target take the new size, and the frontend is told
+// (SET_GEOMETRY when it fits the declared maximum, else SET_SYSTEM_AV_INFO).
+// Before this a GL cart kept the redirect it had after its first frame: a
+// grow drew a cropped corner, a shrink sat in the corner of the old frame.
+// WebGPU carts are followed in present_wgpu_frame, from the frame itself.
+// WASMCART_KEEP_FIRST_SIZE=1 keeps the old behaviour (the tests' control).
+static void follow_cart_size(void) {
+    static int keep = -1;
+    if (keep < 0) { const char* e = getenv("WASMCART_KEEP_FIRST_SIZE"); keep = e && *e && *e != '0'; }
+    if (keep || !host || in_reset) return;
+    if (!uses_gl && wc_host_uses_wgpu(host)) return;
+    uint32_t w = 0, h = 0;
+    if (uses_gl) {
+        const wc_cart_info_t* ci = wc_host_get_cart_info(host);
+        w = ci->width;
+        h = ci->height;
+    } else {
+        (void)wc_host_get_framebuffer(host, &w, &h);
+    }
+    if (!w || !h || (w == cart_w && h == cart_h)) return;
+    wc_log("wasmcart: the cart changed its size %ux%u -> %ux%u\n", cart_w, cart_h, w, h);
+    cart_w = w;
+    cart_h = h;
+    if (gl_context_ready && !sw_video) {
+        extern void wc_gl_resize_redirect(uint32_t w, uint32_t h);
+        wc_gl_resize_redirect(w, h);
+    }
+    announce_cart_size(w, h);
+}
+
 static bool load_cart(void);
 static void create_host(void);
 
@@ -1530,6 +1562,13 @@ static void run_frame(double* delta_out) {
 
         FE_CALL(video, video_cb(RETRO_HW_FRAME_BUFFER_VALID, blit_w, blit_h, 0));
     }
+
+    // 5b. The cart may have changed its resolution during this frame (wasmcart
+    // SPEC.md "Resolution changes": the host re-reads wc_info_t after every
+    // wc_render; wasmcart-native adopts the size for every kind of cart since
+    // v0.18.1). This frame was presented at the size it was drawn at; the next
+    // one draws at the new size, so the redirect and the frontend follow now.
+    follow_cart_size();
 
     // 6. Send audio
     double ph4 = perf_log_on ? perf_now_ms() : 0;

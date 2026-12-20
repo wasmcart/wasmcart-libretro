@@ -137,6 +137,35 @@ head -c 20000 "$WORK/tc.srm" > "$WORK/tc-cut.srm"
 run "no content: a cut-short save is TRUNCATED" - --save-dir "$WORK/saves" --frames 10 --sram-in "$WORK/tc-cut.srm" \
     --expect-pixel 46,310,ff4848
 
+# 12. A cart that changes its resolution while it runs (a game's display
+#    resolution setting; wasmcart SPEC.md "Resolution changes"): wasmcart-
+#    native's glresize fixture goes 256x192, 512x384, 768x432 (4:3 to 16:9),
+#    256x192, 128x96. The frame drawn at each size is presented whole at that
+#    size: its magenta square in the far corner.
+#    Through the redirect and drawn straight into the frontend's framebuffer,
+#    and past the declared maximum (360p: a full video reinit). The control,
+#    WASMCART_KEEP_FIRST_SIZE=1 (the core before 0.18.0, which kept the size
+#    after the first frame), must fail: a cropped corner. A 2D cart
+#    (swresize) is followed the same way.
+GLRES="$(dirname "$0")/../deps/wasmcart-native/test/gl/glresize.wasc"
+SWRES="$(dirname "$0")/../deps/wasmcart-native/test/swresize.wasc"
+cp "$GLRES" "$WORK/glresize.wasc"; cp "$SWRES" "$WORK/swresize.wasc"
+for nd in 0 1; do
+  how=$([ $nd = 1 ] && echo "redirect" || echo "direct present")
+  WASMCART_NO_DIRECT=$nd run "resize ($how): grows to 512x384"  "$WORK/glresize.wasc" --frames 16 --expect-size 512x384 --expect-pixel 504,376,ff1aff
+  WASMCART_NO_DIRECT=$nd run "resize ($how): 768x432, 16:9"     "$WORK/glresize.wasc" --frames 26 --expect-size 768x432 --expect-pixel 760,424,ff1aff
+  WASMCART_NO_DIRECT=$nd run "resize ($how): shrinks to 128x96" "$WORK/glresize.wasc" --frames 46 --expect-size 128x96 --expect-pixel 120,88,ff1aff
+done
+run "resize: past the declared maximum (reinit)" "$WORK/glresize.wasc" --option wasmcart_resolution=640x360 --frames 26 \
+    --expect-size 768x432 --expect-pixel 760,424,ff1aff
+if WASMCART_KEEP_FIRST_SIZE=1 timeout -s KILL 180 "$FE" "$CORE" "$WORK/glresize.wasc" --frames 26 --expect-size 768x432 \
+     --expect-pixel 760,424,ff1aff > "$WORK/out.txt" 2>&1; then
+  echo "FAIL resize: the control (size kept from the first frame) passed"; fail=$((fail + 1))
+else
+  echo "ok   resize: the control (size kept from the first frame) fails"; pass=$((pass + 1))
+fi
+run "resize: a 2D cart follows too"             "$WORK/swresize.wasc" --frames 16 --expect-size 128x96 --expect-pixel 124,92,ff1aff
+
 clang="${WASI_SDK:-$HOME/code/mine/wasi-sdk}/bin/clang"
 if [ ! -x "$clang" ]; then echo "FAIL reset: no wasi-sdk clang at $clang (set WASI_SDK)"; fail=$((fail + 1)); else
 "$clang" --target=wasm32 -O2 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -o "$WORK/res.wasm" "$(dirname "$0")/rescart.c"
