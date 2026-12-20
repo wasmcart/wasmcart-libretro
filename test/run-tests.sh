@@ -143,7 +143,9 @@ run "no content: a cut-short save is TRUNCATED" - --save-dir "$WORK/saves" --fra
 #    256x192, 128x96. The frame drawn at each size is presented whole at that
 #    size: its magenta square in the far corner.
 #    Through the redirect and drawn straight into the frontend's framebuffer,
-#    and past the declared maximum (360p: a full video reinit). The control,
+#    and past the declared maximum (360p: the frame is scaled down into it,
+#    with no video reinit: RetroArch answers one with a new GL context, and the
+#    framebuffers and vertex arrays of the old one are gone). The control,
 #    WASMCART_KEEP_FIRST_SIZE=1 (the core before 0.18.0, which kept the size
 #    after the first frame), must fail: a cropped corner. A 2D cart
 #    (swresize) is followed the same way.
@@ -156,8 +158,14 @@ for nd in 0 1; do
   WASMCART_NO_DIRECT=$nd run "resize ($how): 768x432, 16:9"     "$WORK/glresize.wasc" --frames 26 --expect-size 768x432 --expect-pixel 760,424,ff1aff
   WASMCART_NO_DIRECT=$nd run "resize ($how): shrinks to 128x96" "$WORK/glresize.wasc" --frames 46 --expect-size 128x96 --expect-pixel 120,88,ff1aff
 done
-run "resize: past the declared maximum (reinit)" "$WORK/glresize.wasc" --option wasmcart_resolution=640x360 --frames 26 \
-    --expect-size 768x432 --expect-pixel 760,424,ff1aff
+for nd in 0 1; do
+  how=$([ $nd = 1 ] && echo "redirect" || echo "direct present")
+  WASMCART_NO_DIRECT=$nd run "resize ($how): past the declared maximum, scaled into it" "$WORK/glresize.wasc" \
+      --option wasmcart_resolution=640x360 --frames 26 --expect-size 640x360 --expect-pixel 633,353,ff1aff
+  grep -q "SET_SYSTEM_AV_INFO" "$WORK/out.txt" \
+    && { echo "FAIL resize ($how): past the maximum without a video reinit"; fail=$((fail + 1)); } \
+    || { echo "ok   resize ($how): past the maximum without a video reinit"; pass=$((pass + 1)); }
+done
 if WASMCART_KEEP_FIRST_SIZE=1 timeout -s KILL 180 "$FE" "$CORE" "$WORK/glresize.wasc" --frames 26 --expect-size 768x432 \
      --expect-pixel 760,424,ff1aff > "$WORK/out.txt" 2>&1; then
   echo "FAIL resize: the control (size kept from the first frame) passed"; fail=$((fail + 1))

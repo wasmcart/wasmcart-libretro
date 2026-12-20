@@ -195,6 +195,15 @@ static bool wgpu_lost_told = false;
 static uint32_t cart_w = 0, cart_h = 0;
 // Largest geometry we have told RetroArch about (sizes its HW render FBO).
 static uint32_t max_w = 0, max_h = 0;
+// The frame size the frontend is given (SET_GEOMETRY's base size): the cart's
+// own, or a cart frame larger than max_w x max_h scaled down to fit in it.
+static uint32_t out_w = 0, out_h = 0;
+// retro_run has run: from then on the frontend's video is never set up again
+// (no SET_SYSTEM_AV_INFO). RetroArch answers that with a new GL context, and
+// the framebuffers and vertex arrays of the old one (the redirect FBO, the
+// present's VAO, every GL cart's own) do not carry over: the picture went
+// black for good.
+static bool video_running = false;
 // on_context_reset learned the cart's real size; apply it on the next retro_run.
 static bool geometry_pending = false;
 // retro_reset found a cart larger than video was set up for: SET_SYSTEM_AV_INFO
@@ -611,6 +620,23 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 
 // ─── HW render (GL carts) ───────────────────────────────────────────────────
 
+// The largest w x h of the frame's shape that fits in max_w x max_h.
+static void fit_in_max(uint32_t w, uint32_t h, uint32_t* ow, uint32_t* oh) {
+    if (!w || !h || (w <= max_w && h <= max_h)) { *ow = w; *oh = h; return; }
+    if ((uint64_t)w * max_h > (uint64_t)h * max_w) {
+        *ow = max_w;
+        *oh = (uint32_t)(((uint64_t)h * max_w + w / 2) / w);
+    } else {
+        *oh = max_h;
+        *ow = (uint32_t)(((uint64_t)w * max_h + h / 2) / h);
+    }
+    if (*ow > max_w) *ow = max_w;
+    if (*oh > max_h) *oh = max_h;
+    if (!*ow) *ow = 1;
+    if (!*oh) *oh = 1;
+}
+
+static void reinit_video(uint32_t w, uint32_t h);
 // Tell the frontend the size the cart really has after init.
 static void announce_cart_size(uint32_t w, uint32_t h) {
     // SET_SYSTEM_AV_INFO forces a full video reinit, and that tears down the
@@ -621,18 +647,38 @@ static void announce_cart_size(uint32_t w, uint32_t h) {
     // max_w/max_h, so when the cart fits, SET_GEOMETRY -- which never reinits --
     // is all that is needed. It is applied from retro_run rather than here
     // because context_reset is still inside RetroArch's video init. Only a cart
-    // that outgrows the declared max takes the reinit path; cache_context (set
-    // at load) asks RetroArch to keep the context alive even then.
+    // that outgrows the declared max while it loads takes the reinit path;
+    // once retro_run has run, a larger frame is scaled down into the max.
     if (w <= max_w && h <= max_h) {
+        out_w = w;
+        out_h = h;
         geometry_pending = true;
         wc_log("wasmcart: geometry %ux%u (within max %ux%u, SET_GEOMETRY on next frame)\n", w, h, max_w, max_h);
         return;
     }
     if (in_reset) {
+        // Restart Content (a higher Internal Resolution chosen in the Quick
+        // Menu): the player asked the frontend for the larger frame.
         av_info_pending = true;
         wc_log("wasmcart: reset: %ux%u exceeds the declared max %ux%u, SET_SYSTEM_AV_INFO on next frame\n", w, h, max_w, max_h);
         return;
     }
+    // Running (a game's display resolution setting): the frame is scaled down
+    // into the framebuffer the frontend already has, keeping its shape.
+    if (video_running && !sw_video) {
+        fit_in_max(w, h, &out_w, &out_h);
+        geometry_pending = true;
+        wc_log("wasmcart: %ux%u is larger than the frontend's %ux%u: shown scaled to %ux%u (SET_GEOMETRY on next frame)\n",
+               w, h, max_w, max_h, out_w, out_h);
+        return;
+    }
+    reinit_video(w, h);
+}
+
+// SET_SYSTEM_AV_INFO: a frame larger than the frontend's (a full video reinit).
+static void reinit_video(uint32_t w, uint32_t h) {
+    out_w = w;
+    out_h = h;
     struct retro_system_av_info av = {0};
     av.geometry.base_width = w;
     av.geometry.base_height = h;
@@ -651,7 +697,8 @@ static void announce_cart_size(uint32_t w, uint32_t h) {
 // Follow a cart that changed its resolution while it runs (a game's display
 // resolution setting): a GL cart's redirect (its "framebuffer 0") and a 2D
 // cart's upload target take the new size, and the frontend is told
-// (SET_GEOMETRY when it fits the declared maximum, else SET_SYSTEM_AV_INFO).
+// (SET_GEOMETRY; a frame larger than the declared maximum is scaled down into
+// it, since a video reinit would cost the GL objects: announce_cart_size).
 // Before this a GL cart kept the redirect it had after its first frame: a
 // grow drew a cropped corner, a shrink sat in the corner of the old frame.
 // WebGPU carts are followed in present_wgpu_frame, from the frame itself.
@@ -1045,6 +1092,8 @@ bool retro_load_game(const struct retro_game_info* game) {
     gl_refused = false;
     gl_context_ready = false;
     first_frame = true;
+    video_running = false;
+    out_w = out_h = 0;
     memset(&hw_render, 0, sizeof(hw_render));
     hw_render.context_reset = on_context_reset;
     hw_render.context_destroy = on_context_destroy;
@@ -1411,19 +1460,20 @@ static void run_frame(double* delta_out) {
 
     if (av_info_pending) {
         av_info_pending = false;
-        announce_cart_size(cart_w, cart_h);
+        if (cart_w > max_w || cart_h > max_h) reinit_video(cart_w, cart_h);
+        else announce_cart_size(cart_w, cart_h);
     }
     // Deferred from on_context_reset: geometry change without a video reinit.
     if (geometry_pending) {
         geometry_pending = false;
         struct retro_game_geometry geom = {0};
-        geom.base_width = cart_w;
-        geom.base_height = cart_h;
+        geom.base_width = out_w ? out_w : cart_w;
+        geom.base_height = out_h ? out_h : cart_h;
         geom.max_width = max_w;
         geom.max_height = max_h;
-        geom.aspect_ratio = (float)cart_w / (float)cart_h;
+        geom.aspect_ratio = (float)geom.base_width / (float)geom.base_height;
         environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geom);
-        wc_log("wasmcart: SET_GEOMETRY %ux%u\n", cart_w, cart_h);
+        wc_log("wasmcart: SET_GEOMETRY %ux%u\n", geom.base_width, geom.base_height);
     }
 
     // DIRECT PRESENT: a GL cart draws straight into RetroArch's hw_render
@@ -1454,8 +1504,10 @@ static void run_frame(double* delta_out) {
                    depth, stencil);
         }
         if (direct_state == 1) {
+            // A frame larger than RetroArch's framebuffer cannot be drawn into
+            // it: it is drawn into the redirect and scaled down at present.
             wc_gl_set_direct_target(ra);
-            wc_gl_set_direct(1);
+            wc_gl_set_direct(cart_w <= max_w && cart_h <= max_h);
         }
     }
 
@@ -1550,23 +1602,28 @@ static void run_frame(double* delta_out) {
         // resolution, never max() with the preference.
         if (!blit_w) blit_w = cart_w;
         if (!blit_h) blit_h = cart_h;
+        // A frame larger than RetroArch's framebuffer (max_w x max_h) is
+        // scaled down into it, keeping its shape (announce_cart_size).
+        uint32_t show_w = blit_w, show_h = blit_h;
+        fit_in_max(blit_w, blit_h, &show_w, &show_h);
 
         if (wc_gl_has_redirect()) {
             extern void wc_gl_blit_to_fbo(uint32_t target_fbo, uint32_t cart_w, uint32_t cart_h, uint32_t dst_w, uint32_t dst_h, int flip_y);
-            wc_gl_blit_to_fbo((uint32_t)ra_fbo, blit_w, blit_h, blit_w, blit_h, 0);
+            wc_gl_blit_to_fbo((uint32_t)ra_fbo, blit_w, blit_h, show_w, show_h, 0);
         }
 
         // Save cart's GL state, then reset for RetroArch overlay/menu
         save_cart_gl_state();
         reset_gl_for_retroarch();
 
-        FE_CALL(video, video_cb(RETRO_HW_FRAME_BUFFER_VALID, blit_w, blit_h, 0));
+        FE_CALL(video, video_cb(RETRO_HW_FRAME_BUFFER_VALID, show_w, show_h, 0));
+        video_running = true;
     }
 
     // 5b. The cart may have changed its resolution during this frame (wasmcart
     // SPEC.md "Resolution changes": the host re-reads wc_info_t after every
     // wc_render; wasmcart-native adopts the size for every kind of cart since
-    // v0.18.1). This frame was presented at the size it was drawn at; the next
+    // v0.18.1; one larger than max_w x max_h is scaled down into it). This frame was presented at the size it was drawn at; the next
     // one draws at the new size, so the redirect and the frontend follow now.
     follow_cart_size();
 
