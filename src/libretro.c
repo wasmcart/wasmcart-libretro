@@ -204,6 +204,9 @@ static uint32_t out_w = 0, out_h = 0;
 // present's VAO, every GL cart's own) do not carry over: the picture went
 // black for good.
 static bool video_running = false;
+// The cart has changed its size since it started (follow_cart_size): no more
+// direct present on this run.
+static bool cart_resized = false;
 // on_context_reset learned the cart's real size; apply it on the next retro_run.
 static bool geometry_pending = false;
 // retro_reset found a cart larger than video was set up for: SET_SYSTEM_AV_INFO
@@ -718,6 +721,7 @@ static void follow_cart_size(void) {
     }
     if (!w || !h || (w == cart_w && h == cart_h)) return;
     wc_log("wasmcart: the cart changed its size %ux%u -> %ux%u\n", cart_w, cart_h, w, h);
+    cart_resized = true;
     cart_w = w;
     cart_h = h;
     if (gl_context_ready && !sw_video) {
@@ -1093,6 +1097,7 @@ bool retro_load_game(const struct retro_game_info* game) {
     gl_context_ready = false;
     first_frame = true;
     video_running = false;
+    cart_resized = false;
     out_w = out_h = 0;
     memset(&hw_render, 0, sizeof(hw_render));
     hw_render.context_reset = on_context_reset;
@@ -1504,10 +1509,25 @@ static void run_frame(double* delta_out) {
                    depth, stencil);
         }
         if (direct_state == 1) {
-            // A frame larger than RetroArch's framebuffer cannot be drawn into
-            // it: it is drawn into the redirect and scaled down at present.
+            // Only while the cart's frame IS RetroArch's framebuffer (max_w x
+            // max_h, its size since load) and the cart has kept its first size:
+            // the cart's framebuffer 0 must have the cart's size (SPEC.md
+            // "Resolution changes"). cartwheel probes the pixels at and past the frame's edge on
+            // the first frame after a change, and withdrew its Display
+            // resolution setting on a smaller frame in RetroArch's corner, and
+            // on RetroArch's framebuffer at exactly the size too. A cart that
+            // has changed its size draws into the redirect, sized to it, for
+            // the rest of the run (one copy a frame), presented from it
+            // (scaled down into the framebuffer when larger).
+            const int on = !cart_resized && cart_w == max_w && cart_h == max_h;
+            static int was = -1;
+            if (on != was)
+                wc_log("wasmcart: %s (the cart's frame is %ux%u, RetroArch's framebuffer %ux%u)\n",
+                       on ? "direct present into RetroArch's FBO" : "presenting through the redirect FBO",
+                       cart_w, cart_h, max_w, max_h);
+            was = on;
             wc_gl_set_direct_target(ra);
-            wc_gl_set_direct(cart_w <= max_w && cart_h <= max_h);
+            wc_gl_set_direct(on);
         }
     }
 
@@ -1711,6 +1731,7 @@ void retro_reset(void) {
         return;
     }
     wc_log("wasmcart: reset: cart loaded again (%ux%u requested, quality %u)\n", pref_width, pref_height, pref_quality);
+    cart_resized = false;  // a new instance of the cart
     in_reset = true;
     if (gl_context_ready) finish_cart_init();
     else first_frame = true;  // 2D cart in software: the first frame finishes it

@@ -166,6 +166,14 @@ for nd in 0 1; do
     && { echo "FAIL resize ($how): past the maximum without a video reinit"; fail=$((fail + 1)); } \
     || { echo "ok   resize ($how): past the maximum without a video reinit"; pass=$((pass + 1)); }
 done
+# Direct present only while the cart's frame is exactly RetroArch's framebuffer:
+# a smaller frame drawn there sat in its corner (cartwheel probes the pixels
+# past its edge, found them, and withdrew its Display resolution setting).
+run "resize (direct present): glresize, 46 frames" "$WORK/glresize.wasc" --frames 46 --expect-size 128x96 --expect-pixel 120,88,ff1aff
+grep -q "presenting through the redirect FBO (the cart's frame is 256x192, RetroArch's framebuffer 1920x1080)" "$WORK/out.txt" \
+  && ! grep -q "direct present into RetroArch's FBO (the cart's frame" "$WORK/out.txt" \
+  && { echo "ok   resize (direct present): a frame smaller than RetroArch's is drawn into the redirect"; pass=$((pass + 1)); } \
+  || { echo "FAIL resize (direct present): a frame smaller than RetroArch's is drawn into the redirect"; grep -E "direct|redirect" "$WORK/out.txt" | sed 's/^/     /'; fail=$((fail + 1)); }
 if WASMCART_KEEP_FIRST_SIZE=1 timeout -s KILL 180 "$FE" "$CORE" "$WORK/glresize.wasc" --frames 26 --expect-size 768x432 \
      --expect-pixel 760,424,ff1aff > "$WORK/out.txt" 2>&1; then
   echo "FAIL resize: the control (size kept from the first frame) passed"; fail=$((fail + 1))
@@ -177,6 +185,10 @@ run "resize: a 2D cart follows too"             "$WORK/swresize.wasc" --frames 1
 clang="${WASI_SDK:-$HOME/code/mine/wasi-sdk}/bin/clang"
 if [ ! -x "$clang" ]; then echo "FAIL reset: no wasi-sdk clang at $clang (set WASI_SDK)"; fail=$((fail + 1)); else
 "$clang" --target=wasm32 -O2 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -o "$WORK/res.wasm" "$(dirname "$0")/rescart.c"
+run "direct present: a frame of RetroArch's size" "$WORK/res.wasm" --frames 6 --option wasmcart_resolution=960x540 --expect-size 960x540 --expect-pixel 5,5,ff2222
+grep -q "direct present into RetroArch's FBO (the cart's frame is 960x540, RetroArch's framebuffer 960x540)" "$WORK/out.txt" \
+  && { echo "ok   direct present: still used when the frame is RetroArch's size"; pass=$((pass + 1)); } \
+  || { echo "FAIL direct present: still used when the frame is RetroArch's size"; grep -E "direct|redirect" "$WORK/out.txt" | sed 's/^/     /'; fail=$((fail + 1)); }
 run "reset: a lower Internal Resolution applies" "$WORK/res.wasm" --frames 20 --option wasmcart_resolution=960x540 \
     --set-option 10:wasmcart_resolution=480x270 --reset-at 10 --expect-size 480x270 --expect-pixel 5,5,22ff22
 grep -q "SET_GEOMETRY 480x270" "$WORK/out.txt" && grep -q "released 1 GL objects" "$WORK/out.txt" \
